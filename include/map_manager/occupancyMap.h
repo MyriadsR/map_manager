@@ -631,7 +631,10 @@ namespace mapManager{
 		Eigen::Vector3i idx;
 		this->posToIndex(point, idx);
 		int voxelID = this->indexToAddress(idx);
+		// countHitMiss_[voxelID]：记录该体素被观测的总次数，每次调用此函数，无论是 hit 还是 miss，都会增加
+		// 用于统计该体素的观测可信度，观测次数越多，概率估计越准确
 		this->countHitMiss_[voxelID] += 1;
+		// 首次观测时加入缓存队列
 		if (this->countHitMiss_[voxelID] == 1){
 			this->updateVoxelCache_.push(idx);
 		}

@@ -726,7 +726,7 @@ namespace mapManager{
 		}
 	}
 
-
+	// 负责将2D深度传感器数据转换为3D环境表示。它的输出 projPoints_ 会被送入 raycastUpdate() 函数进行占据栅格地图更新
 	void occMap::projectDepthImage(){
 		this->projPointsNum_ = 0;
 
@@ -745,7 +745,7 @@ namespace mapManager{
 		for (int v=this->depthFilterMargin_; v<rows-this->depthFilterMargin_; v=v+this->skipPixel_){ // row
 			rowPtr = this->depthImage_.ptr<uint16_t>(v) + this->depthFilterMargin_;
 			for (int u=this->depthFilterMargin_; u<cols-this->depthFilterMargin_; u=u+this->skipPixel_){ // column
-				depth = (*rowPtr) * inv_factor;
+				depth = (*rowPtr) * inv_factor;		// 将原始深度值转换为米
 				
 				// if (*rowPtr == 0) {
 				// 	depth = this->raycastMaxLength_ + 0.1;
@@ -761,17 +761,20 @@ namespace mapManager{
 				// 	continue;
 				// }
 
-				if (*rowPtr == 0) {
+				if (*rowPtr == 0) {		// 设置为超过射线投射最大长度，表示"非常远"
 					depth = this->raycastMaxLength_ + 0.1;
-				} else if (depth < this->depthMinValue_) {
-					continue;
-				} else if (depth > this->depthMaxValue_ ) {
+				} else if (depth < this->depthMinValue_) {		// 过近的点可能是噪声或机器人自身
+					continue;	// 跳过该点
+				} else if (depth > this->depthMaxValue_ ) {		// 超出有效测量范围的深度值
 					depth = this->raycastMaxLength_ + 0.1;
 				}
 
 				rowPtr =  rowPtr + this->skipPixel_;
 
 				// get 3D point in camera frame
+				// 针孔相机模型的投影公式：
+				// u = fx * (X/Z) + cx
+				// v = fy * (Y/Z) + cy
 				currPointCam(0) = (u - this->cx_) * depth * inv_fx;
 				currPointCam(1) = (v - this->cy_) * depth * inv_fy;
 				currPointCam(2) = depth;
@@ -828,8 +831,12 @@ namespace mapManager{
 				continue; // nan points can happen when we are using pointcloud as input
 			}
 
+			// 检测是否有障碍物逻辑：
+			// pointAdjusted = true：点被调整 → 实际上是自由空间的端点
+			// pointAdjusted = false：点是真实障碍物
 			pointAdjusted = false;
 			// check whether the point is in reserved map range
+			// 检查点是否在地图范围内
 			if (not this->isInMap(currPoint)){
 				currPoint = this->adjustPointInMap(currPoint);
 				pointAdjusted = true;
@@ -856,8 +863,10 @@ namespace mapManager{
 
 			// check whether the voxel has already been updated, so no raycasting needed
 			// rayendVoxelID = this->posToAddress(currPoint);
+			// 多个投影点可能落在同一体素
+			// 避免重复射线投射，提高性能
 			if (this->flagRayend_[rayendVoxelID] == this->raycastNum_){
-				continue; // skip
+				continue; // skip，该体素在本批次已更新过，跳过
 			}
 			else{
 				this->flagRayend_[rayendVoxelID] = this->raycastNum_;
@@ -866,6 +875,11 @@ namespace mapManager{
 
 
 			// raycasting for update occupancy
+			/*
+			起点：this->position_（传感器位置）
+			终点：currPoint（障碍物位置）
+			坐标转换为体素索引（除以分辨率）
+			*/
 			this->raycaster_.setInput(currPoint/this->mapRes_, this->position_/this->mapRes_);
 			Eigen::Vector3d rayPoint, actualPoint;
 			while (this->raycaster_.step(rayPoint)){
@@ -874,11 +888,12 @@ namespace mapManager{
 				actualPoint(1) += 0.5;
 				actualPoint(2) += 0.5;
 				actualPoint *= this->mapRes_;
+				// 将射线路径上的体素标记为自由空间（false）
 				raycastVoxelID = this->updateOccupancyInfo(actualPoint, false);
 
 				// raycastVoxelID = this->posToAddress(actualPoint);
 				if (this->flagTraverse_[raycastVoxelID] == this->raycastNum_){
-					break;
+					break;		// 遇到已遍历的体素，提前终止
 				}
 				else{
 					this->flagTraverse_[raycastVoxelID] = this->raycastNum_;
@@ -908,11 +923,12 @@ namespace mapManager{
 			miss = this->countHitMiss_[cacheAddress] - hit;
 
 			if (hit >= miss and hit != 0){
-				logUpdateValue = this->pHitLog_;
+				logUpdateValue = this->pHitLog_;	// 障碍物
 			}
 			else{
-				logUpdateValue = this->pMissLog_;
+				logUpdateValue = this->pMissLog_;	// 自由空间
 			}
+			// 清零计数器
 			this->countHit_[cacheAddress] = 0; // clear hit
 			this->countHitMiss_[cacheAddress] = 0; // clear hit and miss
 
@@ -921,6 +937,7 @@ namespace mapManager{
 				continue; // do not update if not in the range
 			}
 
+			// 预定义的自由区域直接设为自由，不再更新
 			if (this->useFreeRegions_){ // current used in simulation, this region will not be updated and directly set to free
 				Eigen::Vector3d pos;
 				this->indexToPos(cacheIdx, pos);
@@ -941,7 +958,8 @@ namespace mapManager{
 				this->occupancy_[cacheAddress] = this->pMinLog_; // if unknown set it free (prior), 
 				continue;
 			}
-
+			// 贝叶斯更新（对数空间加法）
+			// L_new = L_old + ΔL
 			this->occupancy_[cacheAddress] = std::min(std::max(this->occupancy_[cacheAddress]+logUpdateValue, this->pMinLog_), this->pMaxLog_);
 
 			// update the entire map range (if it is not unknown)
